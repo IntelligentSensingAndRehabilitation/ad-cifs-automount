@@ -585,9 +585,11 @@ fi
 restart_ssh_service
 
 if [[ -n "$SUDO_AD_GROUP" ]]; then
-  SUDOERS_FILE="/etc/sudoers.d/$SUDO_AD_GROUP"
+  # AD group names often contain spaces ("domain admins"): sudoers needs them escaped, and the
+  # file name gets only safe characters (sudo skips sudoers.d files whose name contains a '.').
+  SUDOERS_FILE="/etc/sudoers.d/${SUDO_AD_GROUP//[^A-Za-z0-9_-]/_}"
   SUDOERS_TMP="${SUDOERS_FILE}.tmp"
-  echo "%$SUDO_AD_GROUP ALL=(ALL) NOPASSWD: ${SUDO_APPS[*]}" >"$SUDOERS_TMP"
+  echo "%${SUDO_AD_GROUP// /\\ } ALL=(ALL) NOPASSWD: ${SUDO_APPS[*]}" >"$SUDOERS_TMP"
   chmod 440 "$SUDOERS_TMP"
   if have_cmd visudo; then
     if ! visudo -cf "$SUDOERS_TMP" >/dev/null 2>&1; then

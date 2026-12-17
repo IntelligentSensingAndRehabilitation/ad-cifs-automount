@@ -70,3 +70,31 @@ sudo grep -iE 'find_principal_in_keytab|Selected primary' /var/log/sssd/sssd_ric
 sudo sss_debuglevel 0
 ```
 If the log shows `Selected primary: host/<fqdn>` while `ldap_sasl_authid` is set to `<hostname>$`, it's this issue → **upgrade SSSD/Ubuntu.**
+
+## Local account shares its name with an unrelated AD account
+
+**Observed on jc-compute02:** the camera acquisition account `cbm` (local) has the same name as an unrelated AD account `cbm`. `check-ad-overlap.sh` reports it as MATCH.
+
+### What goes wrong if it is left as is
+- The local account keeps working (`/etc/passwd` comes before SSSD), but SSSD adds the AD account's group memberships to it.
+- After a wrong local password, `pam_sss` tries the password against the AD account. Whoever has the AD account's password gets a session as the **local** account, including its `sudo`.
+
+### What goes wrong if it is migrated
+The account becomes the AD account: its local password stops working, files and mounts tied to the local uid (e.g. CIFS mounts with `uid=`) no longer match, and login needs the AD password and an allowed group.
+
+### Fix
+Keep it local and make SSSD ignore the AD account. Under the `[domain/<domain>]` section of `/etc/sssd/sssd.conf`:
+```ini
+filter_users = <user>
+```
+```bash
+sudo systemctl restart sssd && sudo sss_cache -E
+id <user>                                   # local groups only
+sudo sssctl user-checks <user> -a acct      # "User name lookup ... failed": SSSD no longer knows it
+su - <user>                                 # local password still works
+```
+
+## Join fails on packages that were already broken (`apt --fix-broken` removes `rapid7-armor`)
+
+**Observed on jc-compute02:** the package step failed with `Unmet dependencies` because the installed `rapid7-armor` depends on `rapid7-insight-agent`, which no configured repository provides. `apt --fix-broken install` resolves it by **removing `rapid7-armor`** (IT's endpoint security agent); the join then succeeds on a re-run. Tell IT so they can reinstall the agent.
+
