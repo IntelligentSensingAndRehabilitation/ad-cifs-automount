@@ -129,7 +129,7 @@ Output shows MATCH (needs chown), NONE (no AD account, safe to ignore), and curr
 Preview first:
 
 ```bash
-sudo ./post-join-chown-homes.sh --dry-run
+sudo ./post-join-chown-homes.sh --dry-run <user> [<user> ...]
 ```
 
 Then apply:
@@ -138,7 +138,7 @@ Then apply:
 sudo ./post-join-chown-homes.sh <user> [<user> ...]
 ```
 
-Name the users explicitly; without names the script processes every home directory. It uses `id <user>@ric.org` to resolve the AD uid and chowns `/home/<user>` recursively. Local-only users are skipped automatically.
+The script requires the users to be named (or `--all` for every home directory), so an account that should stay local isn't migrated by accident. It uses `id <user>@ric.org` to resolve the AD uid and chowns `/home/<user>` recursively. Local-only users are skipped automatically.
 
 ### Impact on running services
 
