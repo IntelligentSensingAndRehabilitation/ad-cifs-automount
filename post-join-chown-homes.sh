@@ -5,9 +5,12 @@
 # AD users inherit their old home dirs without needing to rename anything.
 #
 # Usage:
-#   sudo ./post-join-chown-homes.sh                 # process all homes
-#   sudo ./post-join-chown-homes.sh user1 user2     # specific users only
-#   sudo ./post-join-chown-homes.sh --dry-run       # preview without changes
+#   sudo ./post-join-chown-homes.sh user1 user2             # specific users
+#   sudo ./post-join-chown-homes.sh --dry-run user1 user2   # preview without changes
+#   sudo ./post-join-chown-homes.sh --all                   # every home directory
+#
+# Users must be named, or --all given: check-ad-overlap.sh reports MATCH by name only,
+# and an account that shares its name with an unrelated AD account must stay local.
 #
 # How it works:
 #   After SSSD is active, `id <user>` returns the AD uid (typically > 100000000).
@@ -18,9 +21,10 @@
 set -euo pipefail
 
 SCRIPT_NAME="$(basename "$0")"
-SCRIPT_VERSION="1.2.3"
+SCRIPT_VERSION="1.3.0"
 HOME_BASE="/home"
 DRY_RUN="no"
+ALL="no"
 DOMAIN=""
 # SSSD-mapped AD uids are well above local uids (typically millions)
 AD_UID_MIN=100000
@@ -29,11 +33,13 @@ USERS=()
 usage() {
   cat <<EOF
 Usage:
-  $SCRIPT_NAME [options] [user1 user2 ...]
+  $SCRIPT_NAME [options] user1 [user2 ...]
+  $SCRIPT_NAME [options] --all
 
-If no users are specified, all directories under $HOME_BASE are checked.
+Name the users to migrate, or pass --all to check every directory under $HOME_BASE.
 
 Options:
+  --all                Process every directory under the home base
   --domain <domain>    AD domain (default: auto-detect from SSSD)
   --dry-run            Show what would happen without making changes
   --home-base <path>   Home directory base (default: /home)
@@ -50,6 +56,7 @@ while (($# > 0)); do
   case "$1" in
     --domain)     shift; DOMAIN="$1" ;;
     --dry-run)    DRY_RUN="yes" ;;
+    --all)        ALL="yes" ;;
     --home-base)  shift; HOME_BASE="$1" ;;
     -V|--version) echo "$SCRIPT_NAME $SCRIPT_VERSION"; exit 0 ;;
     -h|--help)    usage; exit 0 ;;
@@ -58,6 +65,15 @@ while (($# > 0)); do
   esac
   shift
 done
+
+if [[ "$ALL" == "yes" ]] && (( ${#USERS[@]} > 0 )); then
+  die "Give user names or --all, not both."
+fi
+if [[ "$ALL" == "no" ]] && (( ${#USERS[@]} == 0 )); then
+  echo "ERROR: Name the users to migrate, or pass --all for every directory under $HOME_BASE." >&2
+  echo "  The users check-ad-overlap.sh lists as MATCH are candidates; confirm each is the same person." >&2
+  exit 1
+fi
 
 [[ "$(id -u)" -eq 0 ]] || die "This script must be run as root (sudo)."
 
@@ -81,9 +97,9 @@ fi
 echo "Using AD domain: $DOMAIN"
 echo ""
 
-# ── Build user list if not specified ──────────────────────────────
+# ── Build user list for --all ─────────────────────────────────────
 
-if (( ${#USERS[@]} == 0 )); then
+if [[ "$ALL" == "yes" ]]; then
   for home_dir in "${HOME_BASE}"/*/; do
     [[ -d "$home_dir" ]] || continue
     user="$(basename "$home_dir")"

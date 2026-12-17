@@ -116,29 +116,38 @@ sudo ./check-ad-overlap.sh
 
 Output shows MATCH (needs chown), NONE (no AD account, safe to ignore), and current ownership status.
 
+**MATCH only means the names are the same.** Before migrating a MATCH user, confirm:
+
+- **It is the same person.** A shared or machine account (e.g. a lab acquisition account) can share its name with an unrelated AD account. Keep such accounts local and filter the AD account out of SSSD; see KNOWN-ISSUES.md → "Local account shares its name with an unrelated AD account".
+- **The AD account may log in here.** After the local account is removed, only AD login remains, and SSSD allows only `--allowed-groups` members. Check before step 8, or the user is locked out:
+  ```bash
+  id <user>@ric.org | tr ',' '\n' | grep -i -E "fs_cottonlab_read_write|domain admins|_svc_cottonlab"
+  ```
+
 ## 7. Chown home directories to AD ownership
 
 Preview first:
 
 ```bash
-sudo ./post-join-chown-homes.sh --dry-run
+sudo ./post-join-chown-homes.sh --dry-run <user> [<user> ...]
 ```
 
 Then apply:
 
 ```bash
-sudo ./post-join-chown-homes.sh
+sudo ./post-join-chown-homes.sh <user> [<user> ...]
 ```
 
-This uses `id <user>@ric.org` to resolve the AD uid and chowns `/home/<user>` recursively. Local-only users are skipped automatically.
+The script requires the users to be named (or `--all` for every home directory), so an account that should stay local isn't migrated by accident. It uses `id <user>@ric.org` to resolve the AD uid and chowns `/home/<user>` recursively. Local-only users are skipped automatically.
 
 ### Impact on running services
 
 - **Running processes** — unaffected (kernel tracks by uid number)
-- **Docker containers with bind mounts from /home** — containers running as root are fine. Containers running as a non-root uid that matched the old local uid may lose access. Check before chowning:
+- **Docker containers with bind mounts from /home** — containers whose processes run as the old local uid lose access to the home directory until they are recreated. `docker inspect` is not enough to find them: images whose entrypoint starts as root and switches to the host user (`gosu`, e.g. `isr/prod`) show `User=root`. Processes inside containers appear in the host process list with their real uid, so check:
   ```bash
-  docker ps -q | xargs -I{} docker inspect {} --format '{{.Name}} uid={{.Config.User}}' 2>/dev/null
+  ps -u <user> --no-headers
   ```
+  Nothing listed means nothing (in or out of containers) runs as that user. Have the user recreate their containers after the migration.
 - **Files with world-readable permissions** (e.g. `rw-rw-r--`) remain accessible regardless of ownership change
 
 ### Reverting the chown
@@ -152,12 +161,18 @@ sudo chown -R <old_uid>:<old_gid> /home/<user>
 
 After chowning, `id <user>` still returns the local uid because `/etc/passwd` is checked before SSSD. Remove the local account so the short name resolves to AD:
 
+First record the local groups; once the local account is gone, `id <user>` shows the AD account:
+
 ```bash
-# Check for important files owned by the local uid outside /home
-sudo find / -uid <local_uid> -not -path '/proc/*' -not -path '/sys/*' -not -path '/home/<user>/*' 2>/dev/null | head -20
+id <user>          # note the low-numbered local groups (sudo, docker, ...)
 ```
 
-Expect to see only ephemeral files (`/dev/pts/*`, `/run/user/*`, `/run/screen/*`). These are harmless.
+```bash
+# Check for important files owned by the local uid outside /home (local disk only)
+sudo find / -xdev -uid <local_uid> -not -path '/proc/*' -not -path '/home/<user>/*' 2>/dev/null | head -20
+```
+
+Expect ephemeral files (`/dev/pts/*`, `/run/user/*`, `/run/screen/*`, harmless) and things the user installed, such as a tool under `/opt`; chown those to the AD uid:gid. A network mount point (NFS/CIFS) can also appear: its owner is the remote folder's, so never chown it.
 
 If the user has active processes (VSCode, screen, etc.), use `-f` to force:
 
@@ -168,11 +183,13 @@ sudo groupdel <user> 2>/dev/null
 
 Running processes continue working — the kernel tracks them by uid number, not by `/etc/passwd` entries.
 
-If the user was in any local-only groups (check `grep <user> /etc/group`), re-add the AD user:
+Re-add the AD user to the local groups recorded above:
 
 ```bash
-sudo usermod -aG fs2_mount <user>
+sudo usermod -aG sudo,docker <user>
 ```
+
+Sessions that were already open keep the old uid and lose access to the home directory; the user logs in again.
 
 ### Cleaning up orphaned ssh-agents
 
